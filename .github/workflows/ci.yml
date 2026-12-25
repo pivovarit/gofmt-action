@@ -24,3 +24,34 @@ jobs:
         if: steps.cache-bashunit.outputs.cache-hit != 'true'
         run: curl -sSL https://bashunit.typeddevs.com/install.sh | bash -s lib 0.34.1
       - run: ./lib/bashunit action_test.sh
+
+  action:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - name: Create fixtures
+        run: |
+          mkdir -p fixtures/clean fixtures/misformatted
+          printf 'package main\n\nfunc main() {\n}\n' > fixtures/clean/main.go
+          printf 'package main\n\nfunc main(){\n}\n' > fixtures/misformatted/main.go
+      - name: Run on formatted code
+        uses: ./
+        with:
+          working-directory: fixtures/clean
+          post-comment: false
+      - name: Run on misformatted code
+        id: misformatted
+        continue-on-error: true
+        uses: ./
+        with:
+          working-directory: fixtures/misformatted
+          post-comment: false
+      - name: Verify that misformatted code was rejected
+        env:
+          OUTCOME: ${{ steps.misformatted.outcome }}
+        run: test "$OUTCOME" = failure
