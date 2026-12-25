@@ -105,6 +105,66 @@ EOF
   rm -rf "$dir"
 }
 
+# Fake curl: GETs return the given comments, every call is logged, DELETEs exit with the given code.
+function run_clean_with_comments() {
+  local dir=$1 comments=$2 delete_status=${3:-0}
+  mkdir -p "$dir/bin" "$dir/src"
+  printf 'package main\n' > "$dir/src/main.go"
+  echo "$comments" > "$dir/comments.json"
+  echo '{"pull_request":{"number":1}}' > "$dir/event.json"
+  cat > "$dir/bin/curl" << EOF
+#!/usr/bin/env bash
+echo "\$*" >> "$dir/calls.log"
+[[ " \$* " == *" -X "* ]] && exit $delete_status
+cat "$dir/comments.json"
+EOF
+  chmod +x "$dir/bin/curl"
+  (cd "$dir/src" && PATH="$dir/bin:$PATH" GITHUB_TOKEN=token GITHUB_API_URL=http://localhost \
+    GITHUB_REPOSITORY=owner/repo GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$dir/event.json" \
+    bash "$CHECK" 2>&1)
+}
+
+function test_clean_run_deletes_stale_comment() {
+  local dir
+  dir=$(setup_dir)
+
+  local output
+  local exit_code=0
+  output=$(run_clean_with_comments "$dir" '[{"id":7,"body":"hi"},{"id":42,"body":"<!-- gofmt-action -->\nold"}]') || exit_code=$?
+
+  assert_equals 0 "$exit_code"
+  assert_contains "Removed outdated PR comment." "$output"
+  assert_contains "-X DELETE" "$(cat "$dir/calls.log")"
+  assert_contains "http://localhost/repos/owner/repo/issues/comments/42" "$(cat "$dir/calls.log")"
+  rm -rf "$dir"
+}
+
+function test_clean_run_leaves_other_comments_alone() {
+  local dir
+  dir=$(setup_dir)
+
+  local exit_code=0
+  run_clean_with_comments "$dir" '[{"id":7,"body":"hi"}]' > /dev/null || exit_code=$?
+
+  assert_equals 0 "$exit_code"
+  assert_contains "issues/1/comments" "$(cat "$dir/calls.log")"
+  assert_not_contains "DELETE" "$(cat "$dir/calls.log")"
+  rm -rf "$dir"
+}
+
+function test_clean_run_passes_when_comment_cannot_be_deleted() {
+  local dir
+  dir=$(setup_dir)
+
+  local output
+  local exit_code=0
+  output=$(run_clean_with_comments "$dir" '[{"id":42,"body":"<!-- gofmt-action -->\nold"}]' 22) || exit_code=$?
+
+  assert_equals 0 "$exit_code"
+  assert_contains "::warning::Could not remove outdated PR comment" "$output"
+  rm -rf "$dir"
+}
+
 function test_empty_directory_passes() {
   local dir
   dir=$(setup_dir)
