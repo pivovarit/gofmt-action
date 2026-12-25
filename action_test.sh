@@ -28,6 +28,23 @@ EOF
   rm -rf "$dir"
 }
 
+# macOS ships Bash 3.2 as /bin/bash; elsewhere this just runs the system Bash.
+function test_runs_on_system_bash() {
+  local dir
+  dir=$(setup_dir)
+  printf 'package main\n\nfunc a(){\n}\n' > "$dir/a.go"
+  printf 'package main\n\nfunc b(){\n}\n' > "$dir/b.go"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && FORMATTER=gofmt /bin/bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error file=a.go,line=3" "$output"
+  assert_contains "Found formatting issues in 2 file(s)." "$output"
+  rm -rf "$dir"
+}
+
 function test_misformatted_code_fails() {
   local dir
   dir=$(setup_dir)
