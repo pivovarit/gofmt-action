@@ -160,6 +160,55 @@ EOF
   rm -rf "$dir"
 }
 
+function test_syntax_error_is_reported_as_such() {
+  local dir
+  dir=$(setup_dir)
+  printf 'package main\n\nfunc main( {\n' > "$dir/broken.go"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && WORKING_DIRECTORY=sub FORMATTER=gofmt bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error file=sub/broken.go,line=3,col=12,title=gofmt::expected ')', found '{'" "$output"
+  assert_contains "gofmt could not process some files." "$output"
+  assert_not_contains "Found formatting issues" "$output"
+  rm -rf "$dir"
+}
+
+function test_syntax_error_does_not_hide_formatting_issues() {
+  local dir
+  dir=$(setup_dir)
+  printf 'package main\n\nfunc main( {\n' > "$dir/broken.go"
+  printf 'package main\n\nfunc main(){\n}\n' > "$dir/dirty.go"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && FORMATTER=gofmt bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error file=broken.go,line=3,col=12" "$output"
+  assert_contains "::error file=dirty.go,line=3" "$output"
+  assert_contains "Found formatting issues in 1 file(s)." "$output"
+  rm -rf "$dir"
+}
+
+function test_formatter_crash_fails() {
+  local dir
+  dir=$(setup_dir)
+  mkdir "$dir/bin"
+  printf '#!/bin/sh\nexit 137\n' > "$dir/bin/gofmt"
+  chmod +x "$dir/bin/gofmt"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && PATH="$dir/bin:$PATH" FORMATTER=gofmt bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error::gofmt exited with status 137" "$output"
+  rm -rf "$dir"
+}
+
 function test_collapsible_group_in_output() {
   local dir
   dir=$(setup_dir)

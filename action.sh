@@ -18,7 +18,27 @@ if ! command -v "$FORMATTER" &>/dev/null; then
   exit 1
 fi
 
-diff_output=$("$FORMATTER" -d . 2>&1) || true
+# Formatters exit with 1 when there is a diff, and with 2 (plus a message on stderr) on errors.
+error_file=$(mktemp)
+formatter_status=0
+diff_output=$("$FORMATTER" -d . 2>"$error_file") || formatter_status=$?
+error_output=$(<"$error_file")
+rm -f "$error_file"
+
+if [[ -n "$error_output" || $formatter_status -gt 1 ]]; then
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^(.+\.go):([0-9]+):([0-9]+):\ (.+)$ ]]; then
+      echo "::error file=${PATH_PREFIX}${BASH_REMATCH[1]},line=${BASH_REMATCH[2]},col=${BASH_REMATCH[3]},title=${FORMATTER}::${BASH_REMATCH[4]//%/%25}"
+    else
+      echo "::error::${line//%/%25}"
+    fi
+  done <<< "${error_output:-$FORMATTER exited with status $formatter_status}"
+  echo "$FORMATTER could not process some files."
+
+  if [[ -z "$diff_output" ]]; then
+    exit 1
+  fi
+fi
 
 if [[ -z "$diff_output" ]]; then
   echo "All Go files are properly formatted."
