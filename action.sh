@@ -4,8 +4,13 @@ set -euo pipefail
 FORMATTER="${FORMATTER:-gofmt}"
 WORKING_DIRECTORY="${WORKING_DIRECTORY:-.}"
 PATH_PREFIX=""
-if [[ "$WORKING_DIRECTORY" != "." ]]; then
-  PATH_PREFIX="${WORKING_DIRECTORY%/}/"
+# GitHub only matches annotations to files by their plain repository-relative path.
+relative_dir="${WORKING_DIRECTORY%/}"
+while [[ "$relative_dir" == ./* ]]; do
+  relative_dir="${relative_dir#./}"
+done
+if [[ -n "$relative_dir" && "$relative_dir" != "." ]]; then
+  PATH_PREFIX="${relative_dir}/"
 fi
 
 if [[ "$FORMATTER" != "gofmt" && "$FORMATTER" != "goimports" ]]; then
