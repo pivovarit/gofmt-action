@@ -18,7 +18,20 @@ if ! command -v "$FORMATTER" &>/dev/null; then
   exit 1
 fi
 
-diff_output=$("$FORMATTER" -d . 2>&1) || true
+# Skip code vendored by Go (vendor/ with a modules.txt), but not packages that are just named vendor.
+is_vendor_dir=(-type d -name vendor -exec test -f '{}/modules.txt' ';')
+targets=(.)
+if [[ -n "$(find . "${is_vendor_dir[@]}" -print -prune)" ]]; then
+  targets=()
+  while IFS= read -r file; do
+    targets+=("${file#./}")
+  done < <(find . "${is_vendor_dir[@]}" -prune -o -type f -name '*.go' ! -name '.*' -print)
+fi
+
+diff_output=""
+if [[ ${#targets[@]} -gt 0 ]]; then
+  diff_output=$("$FORMATTER" -d "${targets[@]}" 2>&1) || true
+fi
 
 if [[ -z "$diff_output" ]]; then
   echo "All Go files are properly formatted."
@@ -180,7 +193,7 @@ autofix() {
     return 1
   fi
 
-  "$FORMATTER" -w .
+  "$FORMATTER" -w "${targets[@]}"
 
   git config user.name "gofmt-action"
   git config user.email "gofmt-action@github.com"
