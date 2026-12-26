@@ -52,6 +52,24 @@ EOF
   rm -rf "$dir"
 }
 
+function annotation_path_for() {
+  local dir
+  dir=$(setup_dir)
+  printf 'package main\n\nfunc main(){\n}\n' > "$dir/main.go"
+  (cd "$dir" && WORKING_DIRECTORY="$1" FORMATTER=gofmt bash "$CHECK" 2>&1) \
+    | sed -n 's/^::error file=\([^,]*\),.*/\1/p'
+  rm -rf "$dir"
+}
+
+function test_annotation_paths_are_relative_to_repository_root() {
+  assert_equals "main.go" "$(annotation_path_for .)"
+  assert_equals "main.go" "$(annotation_path_for ./)"
+  assert_equals "sub/main.go" "$(annotation_path_for sub)"
+  assert_equals "sub/main.go" "$(annotation_path_for sub/)"
+  assert_equals "sub/main.go" "$(annotation_path_for ./sub)"
+  assert_equals "sub/dir/main.go" "$(annotation_path_for ./sub/dir/)"
+}
+
 function test_multiple_misformatted_files() {
   local dir
   dir=$(setup_dir)
