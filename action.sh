@@ -134,16 +134,12 @@ emit_annotation() {
 }
 
 file_count=0
-declare -A seen_files
 
 while IFS= read -r line; do
   if [[ "$line" =~ ^diff\ (.+)\.orig\ (.+)$ ]]; then
     emit_annotation
     current_file="${BASH_REMATCH[2]}"
-    if [[ -z "${seen_files[$current_file]+_}" ]]; then
-      seen_files[$current_file]=1
-      file_count=$((file_count + 1))
-    fi
+    file_count=$((file_count + 1))
   elif [[ "$line" =~ ^@@\ -([0-9]+) ]]; then
     emit_annotation
     current_line="${BASH_REMATCH[1]}"
