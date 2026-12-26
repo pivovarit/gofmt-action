@@ -279,6 +279,84 @@ EOF
   rm -rf "$dir"
 }
 
+# Fake curl: GETs return no comments, writes save their payload and exit with the given code.
+function stub_comment_api() {
+  mkdir -p "$1/bin"
+  cat > "$1/bin/curl" << EOF
+#!/usr/bin/env bash
+[[ " \$* " == *" -X "* ]] || { echo '[]'; exit 0; }
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "-d" ]]; then
+    if [[ "\$2" == "@-" ]]; then cat; else printf '%s' "\$2"; fi > "$1/payload.json"
+  fi
+  shift
+done
+exit $2
+EOF
+  chmod +x "$1/bin/curl"
+  echo '{"pull_request":{"number":1}}' > "$1/event.json"
+}
+
+function run_with_comment_api() {
+  (cd "$1/src" && PATH="$1/bin:$PATH" GITHUB_TOKEN=token GITHUB_API_URL=http://localhost \
+    GITHUB_REPOSITORY=owner/repo GITHUB_EVENT_NAME=pull_request GITHUB_EVENT_PATH="$1/event.json" \
+    bash "$CHECK" 2>&1)
+}
+
+function test_failed_pr_comment_is_only_a_warning() {
+  local dir
+  dir=$(setup_dir)
+  mkdir "$dir/src"
+  printf 'package main\n\nfunc main(){\n}\n' > "$dir/src/main.go"
+  stub_comment_api "$dir" 22
+
+  local output
+  local exit_code=0
+  output=$(run_with_comment_api "$dir") || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::warning::Could not post PR comment" "$output"
+  assert_not_contains "Posted PR comment." "$output"
+  rm -rf "$dir"
+}
+
+function test_small_diff_is_posted_in_full() {
+  local dir
+  dir=$(setup_dir)
+  mkdir "$dir/src"
+  printf 'package main\n\nfunc main(){\n}\n' > "$dir/src/main.go"
+  stub_comment_api "$dir" 0
+
+  local output
+  output=$(run_with_comment_api "$dir") || true
+
+  local body
+  body=$(jq -r .body "$dir/payload.json")
+  assert_contains "Posted PR comment." "$output"
+  assert_contains "+func main() {" "$body"
+  assert_not_contains "Diff truncated" "$body"
+  rm -rf "$dir"
+}
+
+function test_large_diff_is_truncated_in_pr_comment() {
+  local dir
+  dir=$(setup_dir)
+  mkdir "$dir/src"
+  {
+    echo 'package main'
+    for i in $(seq 1 4000); do echo "func f$i(){}"; done
+  } > "$dir/src/main.go"
+  stub_comment_api "$dir" 0
+
+  local output
+  output=$(run_with_comment_api "$dir" | tail -n 1) || true
+
+  assert_contains "Posted PR comment." "$output"
+  assert_less_than 65536 "$(jq '.body | length' "$dir/payload.json")"
+  assert_contains "Diff truncated" "$(jq -r .body "$dir/payload.json" | tail -n 8)"
+  rm -rf "$dir"
+}
+
 function test_annotation_contains_diff_content() {
   local dir
   dir=$(setup_dir)
