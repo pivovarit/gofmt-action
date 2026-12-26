@@ -70,13 +70,17 @@ fi
 
 # Skip code vendored by Go (vendor/ with a modules.txt), but not packages that are just named vendor.
 is_vendor_dir=(-type d -name vendor -exec test -f '{}/modules.txt' ';')
-targets=(.)
-if [[ -n "$(find . "${is_vendor_dir[@]}" -print -prune)" ]]; then
-  targets=()
-  while IFS= read -r file; do
-    targets+=("${file#./}")
-  done < <(find . "${is_vendor_dir[@]}" -prune -o -type f -name '*.go' ! -name '.*' -print)
-fi
+find_targets() {
+  local file
+  targets=(.)
+  if [[ -n "$(find . "${is_vendor_dir[@]}" -print -prune)" ]]; then
+    targets=()
+    while IFS= read -r file; do
+      targets+=("${file#./}")
+    done < <(find . "${is_vendor_dir[@]}" -prune -o -type f -name '*.go' ! -name '.*' -print)
+  fi
+}
+find_targets
 
 # Formatters exit with 1 when there is a diff, and with 2 (plus a message on stderr) on errors.
 error_file=$(mktemp)
@@ -255,6 +259,11 @@ Run \`${FORMATTER} -w .\` to fix."
 
 post_pr_comment
 
+autofix_failed() {
+  echo "::warning::Autofix failed: $1"
+}
+
+# Runs as an if condition, which disables set -e: every step has to handle its own failure.
 autofix() {
   if [[ "${AUTOFIX:-false}" != "true" ]]; then
     return 1
@@ -262,6 +271,13 @@ autofix() {
 
   if [[ "${GITHUB_EVENT_NAME:-}" != "pull_request" ]]; then
     echo "::warning::Autofix only works on pull_request events."
+    return 1
+  fi
+
+  local head_repo
+  head_repo=$(jq -r '.pull_request.head.repo.full_name' "$GITHUB_EVENT_PATH")
+  if [[ "$head_repo" != "${GITHUB_REPOSITORY:-}" ]]; then
+    echo "::warning::Autofix is not supported for pull requests from forks."
     return 1
   fi
 
@@ -273,14 +289,43 @@ autofix() {
     return 1
   fi
 
-  "$FORMATTER" -w "${targets[@]}"
+  # actions/checkout leaves a shallow, detached merge commit, so get the actual PR branch first.
+  local fetch_options=(--quiet)
+  if [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
+    fetch_options+=(--depth=1)
+  fi
+  git fetch "${fetch_options[@]}" origin "+refs/heads/$head_ref:refs/remotes/origin/$head_ref" \
+    || { autofix_failed "could not fetch $head_ref"; return 1; }
+  git checkout --quiet -B "$head_ref" "refs/remotes/origin/$head_ref" \
+    || { autofix_failed "could not check out $head_ref"; return 1; }
+
+  # The PR branch can have different files than the merge commit.
+  find_targets
+
+  local file
+  local files=()
+  if [[ ${#targets[@]} -gt 0 ]]; then
+    while IFS= read -r file; do
+      if git ls-files --error-unmatch -- "$file" &>/dev/null; then
+        files+=("$file")
+      fi
+    done < <("$FORMATTER" -l "${targets[@]}")
+  fi
+
+  if [[ ${#files[@]} -eq 0 ]]; then
+    autofix_failed "nothing to fix on $head_ref, the issues may come from the base branch"
+    return 1
+  fi
+
+  "$FORMATTER" -w "${targets[@]}" \
+    || { autofix_failed "$FORMATTER could not format all files"; return 1; }
 
   git config user.name "gofmt-action"
   git config user.email "gofmt-action@github.com"
-  git checkout "$head_ref"
-  git add -A
-  git commit -m "style: apply $FORMATTER"
-  git push
+  git commit --quiet -m "style: apply $FORMATTER" -- "${files[@]}" \
+    || { autofix_failed "could not commit changes"; return 1; }
+  git push --quiet origin "HEAD:refs/heads/$head_ref" \
+    || { autofix_failed "could not push to $head_ref (the job needs the 'contents: write' permission)"; return 1; }
   echo "Pushed formatting fix to $head_ref."
   return 0
 }
