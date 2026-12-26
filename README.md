@@ -1,7 +1,5 @@
 # gofmt-action
 
-> **Work in progress** — not yet published to the GitHub Marketplace.
-
 A GitHub Action that checks Go code formatting and reports issues with **inline PR annotations**, **PR comments**, and **colorized log diffs**.
 
 ## Usage
@@ -11,7 +9,7 @@ A GitHub Action that checks Go code formatting and reports issues with **inline 
 - uses: actions/setup-go@v7
   with:
     go-version: stable
-- uses: pivovarit/gofmt-action@main
+- uses: pivovarit/gofmt-action@v1.0.0
 ```
 
 ## Features
@@ -50,7 +48,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: pivovarit/gofmt-action@main
+      - uses: pivovarit/gofmt-action@v1.0.0
 ```
 
 ### With goimports
@@ -59,7 +57,7 @@ jobs:
 
 ```yaml
 - run: go install golang.org/x/tools/cmd/goimports@latest
-- uses: pivovarit/gofmt-action@main
+- uses: pivovarit/gofmt-action@v1.0.0
   with:
     formatter: goimports
 ```
@@ -82,7 +80,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - uses: pivovarit/gofmt-action@main
+      - uses: pivovarit/gofmt-action@v1.0.0
         with:
           autofix: true
 ```
