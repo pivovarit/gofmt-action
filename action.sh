@@ -13,6 +13,51 @@ if [[ "$FORMATTER" != "gofmt" && "$FORMATTER" != "goimports" ]]; then
   exit 1
 fi
 
+COMMENT_MARKER="<!-- gofmt-action -->"
+
+get_pr_number() {
+  if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+    jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH"
+  fi
+}
+
+find_pr_comment() {
+  curl -sf \
+    -H "Authorization: token ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github.v3+json" \
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/$1/comments?per_page=100" \
+    | jq -r ".[] | select(.body | startswith(\"${COMMENT_MARKER}\")) | .id" \
+    | head -1
+}
+
+delete_stale_pr_comment() {
+  if [[ "${POST_COMMENT:-true}" != "true" || -z "${GITHUB_TOKEN:-}" ]]; then
+    return
+  fi
+
+  local pr_number
+  pr_number=$(get_pr_number)
+  if [[ -z "$pr_number" ]]; then
+    return
+  fi
+
+  local comment_id
+  comment_id=$(find_pr_comment "$pr_number") || true
+  if [[ -z "$comment_id" ]]; then
+    return
+  fi
+
+  if curl -sSf \
+    -X DELETE \
+    -H "Authorization: token ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github.v3+json" \
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}"; then
+    echo "Removed outdated PR comment."
+  else
+    echo "::warning::Could not remove outdated PR comment."
+  fi
+}
+
 if ! command -v "$FORMATTER" &>/dev/null; then
   echo "::error::$FORMATTER not found. Make sure Go is installed (actions/setup-go)."
   exit 1
@@ -35,6 +80,7 @@ fi
 
 if [[ -z "$diff_output" ]]; then
   echo "All Go files are properly formatted."
+  delete_stale_pr_comment
   exit 0
 fi
 
@@ -117,16 +163,14 @@ post_pr_comment() {
     return
   fi
 
-  local pr_number=""
-  if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
-    pr_number=$(jq -r '.pull_request.number' "$GITHUB_EVENT_PATH")
-  fi
+  local pr_number
+  pr_number=$(get_pr_number)
 
-  if [[ -z "$pr_number" || "$pr_number" == "null" ]]; then
+  if [[ -z "$pr_number" ]]; then
     return
   fi
 
-  local marker="<!-- gofmt-action -->"
+  local marker="$COMMENT_MARKER"
   local comment_body
   comment_body="${marker}
 ## gofmt-action
@@ -147,12 +191,7 @@ Run \`${FORMATTER} -w .\` to fix."
   local api_url="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/${pr_number}/comments"
 
   local existing_comment_id
-  existing_comment_id=$(curl -sf \
-    -H "Authorization: token ${GITHUB_TOKEN}" \
-    -H "Accept: application/vnd.github.v3+json" \
-    "${api_url}?per_page=100" \
-    | jq -r ".[] | select(.body | startswith(\"${marker}\")) | .id" \
-    | head -1) || true
+  existing_comment_id=$(find_pr_comment "$pr_number") || true
 
   if [[ -n "$existing_comment_id" ]]; then
     curl -sf \
