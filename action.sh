@@ -64,7 +64,11 @@ delete_stale_pr_comment() {
 }
 
 if ! command -v "$FORMATTER" &>/dev/null; then
-  echo "::error::$FORMATTER not found. Make sure Go is installed (actions/setup-go)."
+  if [[ "$FORMATTER" == "goimports" ]]; then
+    echo "::error::goimports not found. Install it with 'go install golang.org/x/tools/cmd/goimports@latest'."
+  else
+    echo "::error::$FORMATTER not found. Make sure Go is installed (actions/setup-go)."
+  fi
   exit 1
 fi
 

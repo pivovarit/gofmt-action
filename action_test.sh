@@ -97,6 +97,19 @@ EOF
   rm -rf "$dir"
 }
 
+function test_missing_goimports_explains_how_to_install_it() {
+  local dir
+  dir=$(setup_dir)
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && PATH=/usr/bin:/bin FORMATTER=goimports bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "go install golang.org/x/tools/cmd/goimports@latest" "$output"
+  rm -rf "$dir"
+}
+
 function test_mixed_clean_and_dirty_files() {
   local dir
   dir=$(setup_dir)
