@@ -177,6 +177,45 @@ function test_empty_directory_passes() {
   rm -rf "$dir"
 }
 
+function test_vendored_code_is_skipped() {
+  local dir
+  dir=$(setup_dir)
+  mkdir -p "$dir/vendor/example.com/dep"
+  echo '# example.com/dep v1.0.0' > "$dir/vendor/modules.txt"
+  printf 'package dep\n\nfunc dep(){\n}\n' > "$dir/vendor/example.com/dep/dep.go"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && FORMATTER=gofmt bash "$CHECK" 2>&1 < /dev/null) || exit_code=$?
+
+  assert_equals 0 "$exit_code"
+  assert_contains "All Go files are properly formatted." "$output"
+
+  printf 'package main\n\nfunc main(){\n}\n' > "$dir/main.go"
+  exit_code=0
+  output=$(cd "$dir" && FORMATTER=gofmt bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error file=main.go,line=3" "$output"
+  assert_not_contains "vendor/" "$output"
+  rm -rf "$dir"
+}
+
+function test_first_party_package_named_vendor_is_checked() {
+  local dir
+  dir=$(setup_dir)
+  mkdir -p "$dir/internal/vendor"
+  printf 'package vendor\n\nfunc v(){\n}\n' > "$dir/internal/vendor/v.go"
+
+  local output
+  local exit_code=0
+  output=$(cd "$dir" && FORMATTER=gofmt bash "$CHECK" 2>&1) || exit_code=$?
+
+  assert_equals 1 "$exit_code"
+  assert_contains "::error file=internal/vendor/v.go,line=3" "$output"
+  rm -rf "$dir"
+}
+
 function test_multiple_hunks_produce_multiple_annotations() {
   local dir
   dir=$(setup_dir)
