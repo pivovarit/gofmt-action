@@ -4,8 +4,13 @@ set -euo pipefail
 FORMATTER="${FORMATTER:-gofmt}"
 WORKING_DIRECTORY="${WORKING_DIRECTORY:-.}"
 PATH_PREFIX=""
-if [[ "$WORKING_DIRECTORY" != "." ]]; then
-  PATH_PREFIX="${WORKING_DIRECTORY%/}/"
+# GitHub only matches annotations to files by their plain repository-relative path.
+relative_dir="${WORKING_DIRECTORY%/}"
+while [[ "$relative_dir" == ./* ]]; do
+  relative_dir="${relative_dir#./}"
+done
+if [[ -n "$relative_dir" && "$relative_dir" != "." ]]; then
+  PATH_PREFIX="${relative_dir}/"
 fi
 
 if [[ "$FORMATTER" != "gofmt" && "$FORMATTER" != "goimports" ]]; then
@@ -13,15 +18,73 @@ if [[ "$FORMATTER" != "gofmt" && "$FORMATTER" != "goimports" ]]; then
   exit 1
 fi
 
+COMMENT_MARKER="<!-- gofmt-action -->"
+
+get_pr_number() {
+  if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
+    jq -r '.pull_request.number // empty' "$GITHUB_EVENT_PATH"
+  fi
+}
+
+find_pr_comment() {
+  curl -sf \
+    -H "Authorization: token ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github.v3+json" \
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/$1/comments?per_page=100" \
+    | jq -r ".[] | select(.body | startswith(\"${COMMENT_MARKER}\")) | .id" \
+    | head -1
+}
+
+delete_stale_pr_comment() {
+  if [[ "${POST_COMMENT:-true}" != "true" || -z "${GITHUB_TOKEN:-}" ]]; then
+    return
+  fi
+
+  local pr_number
+  pr_number=$(get_pr_number)
+  if [[ -z "$pr_number" ]]; then
+    return
+  fi
+
+  local comment_id
+  comment_id=$(find_pr_comment "$pr_number") || true
+  if [[ -z "$comment_id" ]]; then
+    return
+  fi
+
+  if curl -sSf \
+    -X DELETE \
+    -H "Authorization: token ${GITHUB_TOKEN}" \
+    -H "Accept: application/vnd.github.v3+json" \
+    "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}"; then
+    echo "Removed outdated PR comment."
+  else
+    echo "::warning::Could not remove outdated PR comment."
+  fi
+}
+
 if ! command -v "$FORMATTER" &>/dev/null; then
   echo "::error::$FORMATTER not found. Make sure Go is installed (actions/setup-go)."
   exit 1
 fi
 
+# Skip code vendored by Go (vendor/ with a modules.txt), but not packages that are just named vendor.
+is_vendor_dir=(-type d -name vendor -exec test -f '{}/modules.txt' ';')
+targets=(.)
+if [[ -n "$(find . "${is_vendor_dir[@]}" -print -prune)" ]]; then
+  targets=()
+  while IFS= read -r file; do
+    targets+=("${file#./}")
+  done < <(find . "${is_vendor_dir[@]}" -prune -o -type f -name '*.go' ! -name '.*' -print)
+fi
+
 # Formatters exit with 1 when there is a diff, and with 2 (plus a message on stderr) on errors.
 error_file=$(mktemp)
 formatter_status=0
-diff_output=$("$FORMATTER" -d . 2>"$error_file") || formatter_status=$?
+diff_output=""
+if [[ ${#targets[@]} -gt 0 ]]; then
+  diff_output=$("$FORMATTER" -d "${targets[@]}" 2>"$error_file") || formatter_status=$?
+fi
 error_output=$(<"$error_file")
 rm -f "$error_file"
 
@@ -42,6 +105,7 @@ fi
 
 if [[ -z "$diff_output" ]]; then
   echo "All Go files are properly formatted."
+  delete_stale_pr_comment
   exit 0
 fi
 
@@ -124,17 +188,26 @@ post_pr_comment() {
     return
   fi
 
-  local pr_number=""
-  if [[ "${GITHUB_EVENT_NAME:-}" == "pull_request" ]]; then
-    pr_number=$(jq -r '.pull_request.number' "$GITHUB_EVENT_PATH")
-  fi
+  local pr_number
+  pr_number=$(get_pr_number)
 
-  if [[ -z "$pr_number" || "$pr_number" == "null" ]]; then
+  if [[ -z "$pr_number" ]]; then
     return
   fi
 
-  local marker="<!-- gofmt-action -->"
+  local marker="$COMMENT_MARKER"
   local comment_body
+  # GitHub rejects comments longer than 65536 characters.
+  local max_diff_length=60000
+  local comment_diff="$diff_output"
+  local truncation_note=""
+  if [[ ${#comment_diff} -gt $max_diff_length ]]; then
+    comment_diff="${comment_diff:0:$max_diff_length}"
+    comment_diff="${comment_diff%$'\n'*}"
+    truncation_note="
+_Diff truncated, see the action log for the full version._
+"
+  fi
   comment_body="${marker}
 ## gofmt-action
 
@@ -144,39 +217,39 @@ Found formatting issues in **${file_count} file(s)**.
 <summary>Diff (click to expand)</summary>
 
 \`\`\`diff
-${diff_output}
+${comment_diff}
 \`\`\`
 
 </details>
-
+${truncation_note}
 Run \`${FORMATTER} -w .\` to fix."
 
   local api_url="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/${pr_number}/comments"
 
   local existing_comment_id
-  existing_comment_id=$(curl -sf \
-    -H "Authorization: token ${GITHUB_TOKEN}" \
-    -H "Accept: application/vnd.github.v3+json" \
-    "${api_url}?per_page=100" \
-    | jq -r ".[] | select(.body | startswith(\"${marker}\")) | .id" \
-    | head -1) || true
+  existing_comment_id=$(find_pr_comment "$pr_number") || true
 
+  local payload
+  payload=$(printf '%s' "$comment_body" | jq -Rs '{body: .}')
+
+  local method="POST"
+  local url="$api_url"
+  local result="Posted PR comment."
   if [[ -n "$existing_comment_id" ]]; then
-    curl -sf \
-      -X PATCH \
+    method="PATCH"
+    url="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/comments/${existing_comment_id}"
+    result="Updated existing PR comment."
+  fi
+
+  if printf '%s' "$payload" | curl -sSf \
+      -X "$method" \
       -H "Authorization: token ${GITHUB_TOKEN}" \
       -H "Accept: application/vnd.github.v3+json" \
-      "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/issues/comments/${existing_comment_id}" \
-      -d "$(jq -n --arg body "$comment_body" '{body: $body}')" > /dev/null
-    echo "Updated existing PR comment."
+      "$url" \
+      -d @- > /dev/null; then
+    echo "$result"
   else
-    curl -sf \
-      -X POST \
-      -H "Authorization: token ${GITHUB_TOKEN}" \
-      -H "Accept: application/vnd.github.v3+json" \
-      "${api_url}" \
-      -d "$(jq -n --arg body "$comment_body" '{body: $body}')" > /dev/null
-    echo "Posted PR comment."
+    echo "::warning::Could not post PR comment. Make sure the job has the 'pull-requests: write' permission (not available for pull requests from forks)."
   fi
 }
 
@@ -200,7 +273,7 @@ autofix() {
     return 1
   fi
 
-  "$FORMATTER" -w .
+  "$FORMATTER" -w "${targets[@]}"
 
   git config user.name "gofmt-action"
   git config user.email "gofmt-action@github.com"
